@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: touchmark
+    runtime: docker
+    plan: free
+    region: frankfurt
+    repo: https://github.com/furkan3152/Touchmark_agent
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    domains:
+      - usetouchmark.app
+      - www.usetouchmark.app
+    envVars:
+      - key: ENABLE_ONCHAIN_VERIFICATION
+        value: "1"
+      - key: TRUST_PROXY_HEADERS
+        value: "1"
+    # ANTHROPIC_AI_KEY (model review) and DEMO_OPERATOR_SECRET (assay book) are
+    # set in the Render dashboard, never in this file.
