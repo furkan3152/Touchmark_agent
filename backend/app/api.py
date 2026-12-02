@@ -113,6 +113,10 @@ async def lifespan(app: FastAPI):
         return
     task = asyncio.create_task(_monitor_loop())
     app.state.monitor_task = task
+    handover_task = None
+    from .services import operator_handover
+    if operator_handover.derived_secret() and not os.environ.get('DEMO_OPERATOR_SECRET'):
+        handover_task = asyncio.create_task(operator_handover.watch(operator_handover.derived_secret()))
     order_task = None
     if settings.enable_official_orders:
         from .services.official_fulfillment import OfficialFulfillment
@@ -122,6 +126,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if handover_task is not None:
+            handover_task.cancel()
         if order_task is not None:
             order_task.cancel()
             try:
@@ -669,6 +675,34 @@ async def studio_ai_check(authorization: str = Header(default=''), x_ai_review_k
     require_pilot_key('Bearer ' + x_ai_review_key if x_ai_review_key else authorization, ai=True)
     from .swarm.llm import LlmClient
     return await LlmClient(settings).check_connection()
+
+
+_ROLES_CACHE: dict = {}
+
+
+@app.get('/api/v1/demo/operator')
+async def demo_operator() -> dict:
+    """Who holds the demo's roles on chain: registry admin, validator and assay-book operator.
+    Read from the ledger (cached 60 s); the operator's secret never leaves this host."""
+    from .services import operator_handover
+    from .services.demo_flow import _operator_secret
+    from stellar_sdk import Keypair
+    secret = _operator_secret()
+    if not secret:
+        return {'enabled': False}
+    public_key = Keypair.from_secret(secret).public_key
+    hit = _ROLES_CACHE.get(public_key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    try:
+        roles = await asyncio.to_thread(operator_handover.roles_sync, public_key)
+    except Exception as exc:  # noqa: BLE001 - the ledger could not be read
+        raise HTTPException(status_code=503, detail='Soroban RPC could not be read; try again.') from exc
+    out = {'enabled': True, 'key_source': 'host_generated_seed' if operator_handover.derived_secret()
+           and not os.environ.get('DEMO_OPERATOR_SECRET') else 'configured',
+           **roles, 'handover': operator_handover.state()}
+    _ROLES_CACHE[public_key] = (time.time(), out)
+    return out
 
 
 @app.get('/.well-known/stellar.toml', response_class=PlainTextResponse)

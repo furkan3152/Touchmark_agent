@@ -18,5 +18,11 @@ services:
         value: "1"
       - key: TRUST_PROXY_HEADERS
         value: "1"
-    # ANTHROPIC_AI_KEY (model review) and DEMO_OPERATOR_SECRET (assay book) are
-    # set in the Render dashboard, never in this file.
+      - key: ENABLE_ASSAY_BOOK
+        value: "1"
+      # The demo operator's key is derived from this value, which Render generates and keeps:
+      # the key exists only on this service. The contracts' roles are handed to it on chain
+      # (scripts/hand_over_demo.py, services/operator_handover.py).
+      - key: DEMO_OPERATOR_SEED
+        generateValue: true
+    # ANTHROPIC_AI_KEY (model review) is set in the Render dashboard, never in this file.

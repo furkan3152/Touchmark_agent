@@ -63,7 +63,12 @@ def manifest() -> dict:
 
 
 def _operator_secret() -> str:
+    """DEMO_OPERATOR_SECRET; else the key derived from a host-generated DEMO_OPERATOR_SEED
+    (services/operator_handover.py); else the local development key file."""
     secret = os.environ.get("DEMO_OPERATOR_SECRET", "").strip()
+    if not secret:
+        from .operator_handover import derived_secret
+        secret = derived_secret()
     if not secret and LOCAL_KEY.exists():
         secret = json.loads(LOCAL_KEY.read_text()).get("secret", "")
     return secret
