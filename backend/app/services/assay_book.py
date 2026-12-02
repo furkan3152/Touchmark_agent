@@ -3,12 +3,20 @@ released for a testnet payment that anyone can trace.
 
 An entry is a small canonical JSON record of one audit: what was audited (repository, commit,
 folder), the decision, the score, the finding counts, whether the model review completed, the
-commit of this repository the auditor ran from, and the SHA-256 of the full report. The entry's SHA-256 is written to Stellar testnet as the
-MEMO_HASH of a transaction from the demo operator account (a bump-sequence operation, which
-changes nothing else). So for every entry:
+commit of this repository the auditor ran from, and the SHA-256 of the full report. Each entry
+is written to Stellar testnet twice:
 
-    sha256(entry JSON) == memo of the stamp transaction      (the audit happened, then)
-    entry.report_sha256 == sha256(report JSON)                (this is the report it produced)
+- its bytes go to the AssayBook contract (services/onchain_book.py), which hashes them on
+  chain and keeps them in stamp order, so the whole book can be read back from the ledger
+  without this site;
+- its SHA-256 is the MEMO_HASH of a transaction from the demo operator account (a
+  bump-sequence operation, which changes nothing else), which Horizon and any explorer show.
+
+So for every entry:
+
+    sha256(entry JSON) == key of the entry in the AssayBook contract (the bytes are on chain)
+    sha256(entry JSON) == memo of the stamp transaction              (the audit happened, then)
+    entry.report_sha256 == sha256(report JSON)                        (this is the report it produced)
 
 A report is released for a payment of ``price`` XLM on testnet to the same account, with the
 text memo ``tm:<first 20 hex of the entry hash>``. The payment is read back from Horizon, never
@@ -35,6 +43,7 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 from ..stellar.networks import NETWORKS, TESTNET
+from . import onchain_book
 
 HORIZON = NETWORKS[TESTNET].horizon_url
 PASSPHRASE = NETWORKS[TESTNET].passphrase
@@ -113,9 +122,18 @@ def entry_for(out: dict, report: dict, *, audited_at: int | None = None) -> dict
         "files": int(out.get("files") or 0),
         "model_review": review.get("status") == "completed",
         "model": review.get("model", "") if review.get("status") == "completed" else "",
-        "auditor": os.environ.get("VERCEL_GIT_COMMIT_SHA", ""),
+        "auditor": auditor_commit(),
         "audited_at": int(audited_at if audited_at is not None else time.time()),
     }
+
+
+def auditor_commit() -> str:
+    """The commit of this repository the running server was built from, as the host reports it."""
+    for name in ("VERCEL_GIT_COMMIT_SHA", "RENDER_GIT_COMMIT", "TOUCHMARK_COMMIT"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
 
 
 def entry_hash(entry: dict) -> str:
@@ -193,7 +211,7 @@ def operator() -> Operator | None:
 
 
 def tx_url(tx: str) -> str:
-    return f"{EXPLORER}/tx/{tx}"
+    return f"{EXPLORER}/tx/{tx}" if tx and tx != "none" else ""
 
 
 def account_url(account: str) -> str:
@@ -275,8 +293,15 @@ async def stamp(out: dict, report: dict, report_json: str, settings, *, store=No
         if hashlib.sha256(report_bytes).hexdigest() != entry["report_sha256"]:
             return {"status": "failed", "reason": "The report bytes do not match their hash; nothing was stamped."}
         await store.put_new(f"{REPORTS}{entry['report_sha256']}.json", report_bytes)
+        book_tx, book_contract = "", onchain_book.contract_id()
+        if book_contract:
+            try:
+                book_tx = await onchain_book.stamp(op.secret, canonical(entry), contract=book_contract)
+            except Exception:  # noqa: BLE001 - the memo stamp below still records the audit
+                book_tx = ""
         stamp_tx = await submit_from_operator(op, sha, client=client)
-        record = {"entry": entry, "entry_sha256": sha, "stamp_tx": stamp_tx, "account": op.public_key}
+        record = {"entry": entry, "entry_sha256": sha, "stamp_tx": stamp_tx, "account": op.public_key,
+                  "book_contract": book_contract if book_tx else "", "book_tx": book_tx}
         await store.put_new(f"{BY_ENTRY}{sha}.json", canonical(record))
         await store.put_new(_entry_path(entry, sha, stamp_tx), b"")
         _CACHE.clear()
@@ -300,18 +325,45 @@ def _public(record: dict, settings) -> dict:
     sha = record["entry_sha256"]
     return {"status": "stamped", "entry_sha256": sha, "entry": record["entry"],
             "stamp_tx": record["stamp_tx"], "stamp_url": tx_url(record["stamp_tx"]),
+            "book_contract": record.get("book_contract", ""), "book_tx": record.get("book_tx", ""),
+            "book_tx_url": tx_url(record.get("book_tx", "")),
             "account": record["account"], "account_url": account_url(record["account"]),
             "payment": {"price_xlm": price_xlm(settings), "destination": record["account"], "memo": memo_code(sha)},
             "entry_url": f"/api/v1/assay/entry/{sha}", "report_url": f"/report/{sha}"}
 
 
 async def load_entry(store, sha: str) -> dict | None:
+    """The entry's record from this deployment's store, else from the book contract on chain
+    (a record written by an earlier deployment, or before a restart)."""
     if not _HEX64.match(sha or ""):
         return None
+    return (await _stored_record(store, sha)) or (await _chain_record(sha))
+
+
+async def _stored_record(store, sha: str) -> dict | None:
     listing = await store.listing(f"{BY_ENTRY}{sha}.json")
     url = listing.get(f"{BY_ENTRY}{sha}.json")
     data = await store.read(url) if url else None
     return json.loads(data) if data else None
+
+
+async def _chain_record(sha: str) -> dict | None:
+    contract = onchain_book.contract_id()
+    op = operator()
+    if not contract or op is None:
+        return None
+    try:
+        found = await onchain_book.read_entry(sha, contract=contract)
+    except Exception:  # noqa: BLE001 - an RPC failure reads as "not found here"
+        return None
+    if not found or not found["hash_ok"]:
+        return None
+    try:
+        entry = json.loads(found["entry_bytes"])
+    except ValueError:
+        return None
+    return {"entry": entry, "entry_sha256": sha, "stamp_tx": "", "account": op.public_key,
+            "book_contract": contract, "book_tx": "", "book_seq": found["seq"], "book_ledger": found["ledger"]}
 
 
 async def load_report(store, report_sha: str) -> bytes | None:
@@ -496,6 +548,19 @@ async def book(settings, *, store=None, op: Operator | None = None, latest: int 
     if hit and time.time() - hit[0] < _CACHE_SECONDS:
         return hit[1]
     entries = [e for e in (parse_entry_path(p) for p in await store.listing(ENTRIES)) if e]
+    contract = onchain_book.contract_id()
+    chain: dict[str, dict] = {}
+    if contract:
+        try:
+            chain = {c["entry_sha256"]: c for c in await onchain_book.read_all(contract=contract) if c["hash_ok"]}
+        except Exception:  # noqa: BLE001 - the book still shows what this deployment holds
+            chain = {}
+        known = {e["entry_sha256"] for e in entries}
+        for sha, c in chain.items():
+            if sha not in known:
+                parsed = _from_chain(sha, c)
+                if parsed:
+                    entries.append(parsed)
     paid = {p["entry_sha256"]: p for p in (parse_paid_path(x) for x in await store.listing(PAID)) if p}
     entries.sort(key=lambda e: e["audited_at"], reverse=True)
     scores = [e["score"] for e in entries if e["score"] is not None]
@@ -518,16 +583,36 @@ async def book(settings, *, store=None, op: Operator | None = None, latest: int 
     }
     rows = []
     for e in entries[:latest]:
-        record = await load_entry(store, e["entry_sha256"]) or {}
-        entry = record.get("entry") or {}
+        c = chain.get(e["entry_sha256"])
+        record = await _stored_record(store, e["entry_sha256"]) or {}
+        entry = record.get("entry") or (json.loads(c["entry_bytes"]) if c else {})
         p = paid.get(e["entry_sha256"])
         rows.append({**e, "stamp_url": tx_url(e["stamp_tx"]),
+                     "onchain": bool(c), "book_seq": c["seq"] if c else None,
+                     "book_ledger": c["ledger"] if c else None,
                      "repository": entry.get("repository", ""), "revision": entry.get("revision", ""),
                      "path": entry.get("path", ""), "reference": entry.get("reference", ""),
                      "paid": bool(p), "payment_url": tx_url(p["payment_tx"]) if p else "",
                      "receipt_url": tx_url(p["receipt_tx"]) if p and p.get("receipt_tx") else ""})
+    stats["onchain"] = sum(1 for e in entries if e["entry_sha256"] in chain)
     out = {"enabled": True, "account": op.public_key, "account_url": account_url(op.public_key),
+           "book_contract": contract, "book_contract_url": onchain_book.contract_url(contract) if contract else "",
+           "rpc": NETWORKS[TESTNET].rpc_url,
            "network": "testnet", "price_xlm": price_xlm(settings), "stats": stats, "latest": rows,
            "generated_at": int(time.time())}
     _CACHE[key] = (time.time(), out)
     return out
+
+
+def _from_chain(sha: str, c: dict) -> dict | None:
+    """A book row for an entry read from the contract (its stamp transaction is not known here)."""
+    try:
+        entry = json.loads(c["entry_bytes"])
+        f = entry.get("findings") or {}
+        return {"audited_at": int(entry.get("audited_at") or c["timestamp"]), "entry_sha256": sha,
+                "decision": entry.get("decision") if entry.get("decision") in DECISIONS else "other",
+                "score": None if entry.get("score") is None else float(entry["score"]),
+                "critical": int(f.get("critical", 0)), "high": int(f.get("high", 0)), "medium": int(f.get("medium", 0)),
+                "model_review": bool(entry.get("model_review")), "agent": _agent_key(entry), "stamp_tx": "none"}
+    except (ValueError, TypeError, AttributeError):
+        return None

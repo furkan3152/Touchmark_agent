@@ -20,6 +20,8 @@ _TEST_PROCESS_DATA = Path(tempfile.mkdtemp(prefix="touchmark-pytest-"))
 os.environ["DATA_DIR"] = str(_TEST_PROCESS_DATA)
 os.environ["EVENT_DATABASE"] = str(_TEST_PROCESS_DATA / "events.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_PROCESS_DATA / 'touchmark.db'}"
+# Tests never write to the on-chain assay book; the ones about it install a fake.
+os.environ["ASSAY_BOOK_CONTRACT"] = "off"
 atexit.register(shutil.rmtree, _TEST_PROCESS_DATA, ignore_errors=True)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

@@ -396,3 +396,106 @@ def test_archived_envelopes_verify_offline_and_a_forgery_does_not(tmp_path):
     for forged in ({**good, "hash": "d" * 64}, {**good, "envelope_xdr": other.to_xdr(), "hash": other.hash_hex()}):
         path.write_text(json.dumps({"results": [{"archive": [forged]}]}))
         assert v.verify_archive(str(path)) == 1
+
+
+# ------------------------------------------------------------------ the book on chain
+class FakeBookContract:
+    """The AssayBook contract as services/onchain_book sees it: bytes in, hash computed on chain."""
+
+    CONTRACT = "C" + "A" * 55
+
+    def __init__(self, *, fail=False) -> None:
+        self.entries: dict[str, dict] = {}
+        self.order: list[str] = []
+        self.fail = fail
+
+    def install(self, monkeypatch):
+        from backend.app.services import onchain_book
+        monkeypatch.setattr(onchain_book, "contract_id", lambda: self.CONTRACT)
+        monkeypatch.setattr(onchain_book, "stamp", self.stamp)
+        monkeypatch.setattr(onchain_book, "read_entry", self.read_entry)
+        monkeypatch.setattr(onchain_book, "read_all", self.read_all)
+        return self
+
+    async def stamp(self, secret, entry_bytes, *, contract=""):
+        if self.fail:
+            raise RuntimeError("rpc down")
+        assert contract == self.CONTRACT and secret == OPERATOR.secret
+        sha = hashlib.sha256(entry_bytes).hexdigest()
+        assert sha not in self.entries
+        self.entries[sha] = {"entry_sha256": sha, "seq": len(self.order), "ledger": 1000 + len(self.order),
+                             "timestamp": 1_796_000_000, "entry_bytes": entry_bytes, "hash_ok": True}
+        self.order.append(sha)
+        return "b" * 64
+
+    async def read_entry(self, sha, *, client=None, contract=""):
+        return self.entries.get(sha)
+
+    async def read_all(self, *, client=None, contract="", limit=1000):
+        return [self.entries[s] for s in self.order]
+
+
+def test_each_entry_is_written_to_the_book_contract_as_the_bytes_that_hash_to_it(monkeypatch):
+    chain = FakeBookContract().install(monkeypatch)
+    horizon, store = Horizon(), ab.MemoryBook()
+    result = stamped(horizon, store)
+    sha = result["entry_sha256"]
+    assert chain.order == [sha]
+    assert chain.entries[sha]["entry_bytes"] == ab.canonical(result["entry"])
+    assert result["book_contract"] == chain.CONTRACT and result["book_tx"] == "b" * 64
+    # The memo stamp is still sent, so Horizon-only checks keep working.
+    assert horizon.submitted[-1].transaction.memo.memo_hash.hex() == sha
+
+
+def test_a_book_contract_failure_never_loses_the_audit(monkeypatch):
+    FakeBookContract(fail=True).install(monkeypatch)
+    horizon, store = Horizon(), ab.MemoryBook()
+    result = stamped(horizon, store)
+    assert result["status"] == "stamped" and result["book_tx"] == "" and result["book_contract"] == ""
+    assert horizon.submitted[-1].transaction.memo.memo_hash.hex() == result["entry_sha256"]
+
+
+def test_after_a_restart_the_book_is_read_back_from_the_ledger(monkeypatch):
+    chain = FakeBookContract().install(monkeypatch)
+    monkeypatch.setattr(ab, "operator", lambda: ab.Operator(OPERATOR.secret))
+    horizon = Horizon()
+    first = stamped(horizon, ab.MemoryBook())["entry_sha256"]
+    second = stamped(horizon, ab.MemoryBook(), decision="pass", score=91.0)["entry_sha256"]
+    ab._CACHE.clear()
+    empty = ab.MemoryBook()  # a new deployment, or the same one after a restart: nothing stored
+    book = run(ab.book(SETTINGS, store=empty, op=ab.Operator(OPERATOR.secret)))
+    assert book["book_contract"] == chain.CONTRACT
+    assert book["stats"]["entries"] == 2 and book["stats"]["onchain"] == 2
+    assert book["stats"]["decisions"]["pass"] == 1
+    rows = {r["entry_sha256"]: r for r in book["latest"]}
+    assert set(rows) == {first, second}
+    assert rows[first]["onchain"] and rows[first]["book_seq"] == 0 and rows[second]["book_seq"] == 1
+    assert rows[first]["repository"] == "https://github.com/o/agent"
+    record = run(ab.load_entry(empty, first))
+    assert record["book_contract"] == chain.CONTRACT and ab.entry_hash(record["entry"]) == first
+
+
+def test_bytes_on_chain_that_do_not_hash_to_their_key_are_not_trusted(monkeypatch):
+    chain = FakeBookContract().install(monkeypatch)
+    monkeypatch.setattr(ab, "operator", lambda: ab.Operator(OPERATOR.secret))
+    sha = stamped(Horizon(), ab.MemoryBook())["entry_sha256"]
+    chain.entries[sha] = {**chain.entries[sha], "hash_ok": False}
+    assert run(ab.load_entry(ab.MemoryBook(), sha)) is None
+
+
+def test_the_contract_keys_match_the_contract_layout():
+    from stellar_sdk import scval, xdr
+    from backend.app.services import onchain_book
+    contract = "CAESNVEBTNPXLA7XXU5XOCR5GJDRMMFWX56HRANOZC7YVEJ4JHOZRFBM"
+    key = onchain_book.entry_key(contract, "ab" * 32).contract_data
+    assert key.durability == xdr.ContractDataDurability.PERSISTENT
+    assert scval.to_native(key.key) == ["Entry", bytes.fromhex("ab" * 32)]
+    assert scval.to_native(onchain_book.at_key(contract, 7).contract_data.key) == ["At", 7]
+
+
+def test_the_auditor_commit_is_read_from_the_host(monkeypatch):
+    for name in ("VERCEL_GIT_COMMIT_SHA", "RENDER_GIT_COMMIT", "TOUCHMARK_COMMIT"):
+        monkeypatch.delenv(name, raising=False)
+    assert ab.auditor_commit() == ""
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "d" * 40)
+    assert ab.auditor_commit() == "d" * 40
