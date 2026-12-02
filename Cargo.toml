@@ -5,6 +5,7 @@ members = [
   "contracts/audit-escrow",
   "contracts/audit-credential",
   "contracts/agent-account",
+  "contracts/assay-book",
 ]
 
 [workspace.dependencies]
