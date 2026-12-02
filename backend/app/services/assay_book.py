@@ -93,9 +93,9 @@ def store_from_settings(settings):
     """The same durable store as audit jobs and the model-review allowance (one rule,
     services/rate_limit.limiter_from_settings): Vercel Blob when configured, process memory
     off serverless, otherwise none (the book is then off)."""
-    from .rate_limit import BlobStore, limiter_from_settings
+    from .rate_limit import BlobStore, SqlStore, limiter_from_settings
     store = limiter_from_settings(settings).store
-    if isinstance(store, BlobStore):
+    if isinstance(store, (BlobStore, SqlStore)):
         return store
     return _memory if store is not None else None
 

@@ -171,6 +171,92 @@ class BlobStore:
         return got.content if getattr(got, "status_code", 200) == 200 else None
 
 
+class SqlStore:
+    """A SQL table of create-only objects (Postgres on a container host such as Render; SQLite in
+    tests). The same interface as BlobStore: slots, and objects written once with content."""
+
+    _engines: dict = {}
+    _lock = threading.Lock()
+
+    def __init__(self, url: str) -> None:
+        from sqlalchemy import Column, LargeBinary, MetaData, String, Table, create_engine
+        url = url.replace("postgres://", "postgresql+psycopg://", 1) if url.startswith("postgres://") else url
+        url = url.replace("postgresql://", "postgresql+psycopg://", 1) if url.startswith("postgresql://") else url
+        with SqlStore._lock:
+            if url not in SqlStore._engines:
+                engine = create_engine(url, pool_pre_ping=True, pool_recycle=300, future=True)
+                meta = MetaData()
+                table = Table("touchmark_objects", meta,
+                              Column("path", String(512), primary_key=True),
+                              Column("data", LargeBinary, nullable=False))
+                SqlStore._engines[url] = [engine, table, meta, False]
+        self._entry = SqlStore._engines[url]
+        self.engine, self.table = self._entry[0], self._entry[1]
+
+    def _ready(self) -> None:
+        """Create the table on first use, so a database that is briefly unreachable fails a call,
+        never the start of the service."""
+        if not self._entry[3]:
+            self._entry[2].create_all(self.engine)
+            self._entry[3] = True
+
+    @staticmethod
+    def _like(prefix: str) -> str:
+        return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+    def _paths(self, prefix: str, limit: int = 5000) -> list[str]:
+        self._ready()
+        from sqlalchemy import select
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(self.table.c.path).where(self.table.c.path.like(self._like(prefix), escape="\\"))
+                                .order_by(self.table.c.path).limit(limit))
+            return [r[0] for r in rows]
+
+    def _insert(self, path: str, data: bytes) -> bool:
+        self._ready()
+        from sqlalchemy.exc import IntegrityError
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(self.table.insert().values(path=path, data=data))
+            return True
+        except IntegrityError:
+            return False
+
+    def _delete(self, paths: list[str]) -> None:
+        self._ready()
+        with self.engine.begin() as conn:
+            conn.execute(self.table.delete().where(self.table.c.path.in_(paths)))
+
+    def _read(self, path: str) -> bytes | None:
+        self._ready()
+        from sqlalchemy import select
+        with self.engine.connect() as conn:
+            row = conn.execute(select(self.table.c.data).where(self.table.c.path == path)).first()
+            return bytes(row[0]) if row else None
+
+    async def count(self, prefix: str) -> int:
+        return len(await asyncio.to_thread(self._paths, prefix))
+
+    async def claim(self, path: str) -> bool:
+        return await asyncio.to_thread(self._insert, path, b"")
+
+    async def delete(self, paths: list[str]) -> None:
+        if paths:
+            await asyncio.to_thread(self._delete, list(paths))
+
+    async def delete_prefix(self, prefix: str) -> None:
+        await self.delete(await asyncio.to_thread(self._paths, prefix, 20_000))
+
+    async def listing(self, prefix: str) -> dict[str, str]:
+        return {p: p for p in await asyncio.to_thread(self._paths, prefix)}
+
+    async def put_new(self, path: str, data: bytes) -> bool:
+        return await asyncio.to_thread(self._insert, path, data)
+
+    async def read(self, url: str) -> bytes | None:
+        return await asyncio.to_thread(self._read, url)
+
+
 @dataclass
 class Decision:
     allowed: bool
@@ -352,6 +438,8 @@ def limiter_from_settings(settings) -> DeepReviewLimiter:
         store = None
     elif mode == "blob" or (mode == "auto" and token):
         store = BlobStore(token) if token else None
+    elif mode == "sql" or (mode == "auto" and getattr(settings, "object_store_url", "")):
+        store = SqlStore(settings.object_store_url) if getattr(settings, "object_store_url", "") else None
     elif mode == "memory" or (mode == "auto" and not serverless):
         store = _memory
     else:
@@ -366,5 +454,6 @@ def limiter_from_settings(settings) -> DeepReviewLimiter:
 def store_kind(settings) -> str:
     """For status reporting: which store the allowance uses."""
     store = limiter_from_settings(settings).store
-    return "vercel_blob" if isinstance(store, BlobStore) else "memory" if isinstance(store, MemoryStore) else "none"
+    return ("vercel_blob" if isinstance(store, BlobStore) else "sql" if isinstance(store, SqlStore)
+            else "memory" if isinstance(store, MemoryStore) else "none")
 

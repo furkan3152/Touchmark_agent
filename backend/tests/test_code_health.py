@@ -211,3 +211,32 @@ def test_stellar_toml_lists_the_contracts_the_demo_uses():
     assert section["DEMO_REGISTRY_CONTRACT"] == demo["contracts"]["registry"]["id"]
     assert section["DEMO_CREDENTIAL_CONTRACT"] == demo["contracts"]["credential"]["id"]
     assert {"ORDER_REGISTRY_CONTRACT", "ORDER_ESCROW_CONTRACT", "ORDER_CREDENTIAL_CONTRACT"} <= set(section)
+
+
+def test_a_sql_object_store_serves_the_book_jobs_and_allowance(tmp_path):
+    # A container host has no Vercel Blob: reports, book records and jobs live in a SQL table.
+    import asyncio
+    from backend.app.config import Settings
+    from backend.app.services import assay_book, audit_jobs
+    from backend.app.services.rate_limit import SqlStore, store_kind
+    cfg = Settings(object_store_url=f"sqlite:///{tmp_path / 'objects.db'}")
+    store = assay_book.store_from_settings(cfg)
+    assert isinstance(store, SqlStore) and isinstance(audit_jobs.job_store_from_settings(cfg), SqlStore)
+    assert store_kind(cfg) == "sql"
+
+    async def go():
+        assert await store.put_new("assay/reports/a_b%c.json", b"report")
+        assert not await store.put_new("assay/reports/a_b%c.json", b"other")  # create-only
+        assert await store.read("assay/reports/a_b%c.json") == b"report"
+        assert await store.put_new("assay/reportsXa.json", b"x")
+        # _ and % in a prefix are literal, not wildcards.
+        assert set(await store.listing("assay/reports/a_b%")) == {"assay/reports/a_b%c.json"}
+        assert await store.claim("slots/1") and not await store.claim("slots/1")
+        assert await store.count("slots/") == 1
+        await store.delete_prefix("slots/")
+        assert await store.count("slots/") == 0
+        assert await store.read("missing") is None
+    asyncio.run(go())
+    # The same database, opened again (a restart), still holds the objects.
+    again = SqlStore(cfg.object_store_url)
+    assert asyncio.run(again.read("assay/reports/a_b%c.json")) == b"report"

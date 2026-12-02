@@ -180,6 +180,10 @@ class Settings(BaseSettings):
     swarm_stake_usdc: float = 5.0
     auditor_timeout_seconds: float = Field(default=30.0, ge=0.1, le=300.0)
 
+    #: A SQL database (postgresql://…) for the durable objects a host without Vercel Blob
+    #: keeps: assay-book reports and records, audit jobs and the model-review allowance
+    #: (services/rate_limit.SqlStore). Empty: Vercel Blob when configured, else process memory.
+    object_store_url: str = ""
     #: Empty means default_database_url(): touchmark.db, or a legacy file that already exists.
     database_url: str = ""
     data_dir: str = "./data"

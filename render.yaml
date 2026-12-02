@@ -25,4 +25,8 @@ services:
       # (scripts/hand_over_demo.py, services/operator_handover.py).
       - key: DEMO_OPERATOR_SEED
         generateValue: true
+      # Postgres for reports, book records and jobs (services/rate_limit.SqlStore). Set in the
+      # dashboard; never in this file.
+      - key: OBJECT_STORE_URL
+        sync: false
     # ANTHROPIC_AI_KEY (model review) is set in the Render dashboard, never in this file.

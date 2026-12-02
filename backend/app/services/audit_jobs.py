@@ -104,9 +104,9 @@ _memory = MemoryObjects()
 
 def job_store_from_settings(settings):
     """The allowance's store: Vercel Blob when configured, process memory off serverless, else none."""
-    from .rate_limit import BlobStore, limiter_from_settings
+    from .rate_limit import BlobStore, SqlStore, limiter_from_settings
     store = limiter_from_settings(settings).store
-    if isinstance(store, BlobStore):
+    if isinstance(store, (BlobStore, SqlStore)):
         return store
     return _memory if store is not None else None
 
