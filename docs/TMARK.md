@@ -11,7 +11,7 @@ The format is strict on purpose:
 - unknown fields are rejected;
 - a file with any error is not used at all.
 
-Schema: [`/schemas/tmark-v1.json`](https://usetouchmark.app/schemas/tmark-v1.json). Editors that read `$schema` (VS Code, JetBrains) validate it as you type.
+Schema: [`/schemas/tmark-v1.json`](https://usetouchmark.app/schemas/tmark-v1.json) (temporarily offline, back soon; the same file is in this repository at [`public/schemas/tmark-v1.json`](../public/schemas/tmark-v1.json)). Editors that read `$schema` (VS Code, JetBrains) validate it as you type.
 
 ## Start
 

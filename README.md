@@ -19,6 +19,8 @@
   <img src="https://img.shields.io/badge/License-Apache_2.0-1f7a5a?style=for-the-badge" alt="License">
 </p>
 
+> **Note:** The live demo at usetouchmark.app is temporarily offline and will be back soon. The same service is running at [touchmark.onrender.com](https://touchmark.onrender.com).
+
 <p align="center">
   <a href="public/media/touchmark-how-to.mp4"><img src="frontend/brand/video-poster.jpg" width="640" alt="Watch: how to use Touchmark"></a><br>
   <sub>▶ <a href="public/media/touchmark-how-to.mp4">How to use Touchmark</a> (1½ min)</sub>
@@ -76,7 +78,7 @@ the maintainers' fix, not our opinion.
 
 ## Try it
 
-**[usetouchmark.app](https://usetouchmark.app)** (also served at
+**[usetouchmark.app](https://usetouchmark.app)** (temporarily offline, back soon; also served at
 [touchmark.onrender.com](https://touchmark.onrender.com)): paste a GitHub repository or folder
 pinned to a commit, a `C…` contract, a `G…` account or a registry agent id, and tick the model review.
 
@@ -135,7 +137,7 @@ Details, limits and the decision rule: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 
 ## Every audit on the ledger: the assay book
 
-Every audit the demo runs is entered in the **[assay book](https://usetouchmark.app/book)** on Stellar
+Every audit the demo runs is entered in the **[assay book](https://usetouchmark.app/book)** (temporarily offline, back soon) on Stellar
 testnet. The entry (agent, commit, decision, score, finding counts, the commit of this repository the auditor ran
 from, and the SHA-256 of the full report) is written to the **AssayBook contract**, which hashes the bytes itself and
 keeps them in stamp order, and its hash is also the `MEMO_HASH` of a transaction from the book account. Anyone can
@@ -183,7 +185,7 @@ a payer is a distinct person (the six runs were made from one test wallet, as th
 
 A `.tmark` at the repository root states what the agent may do: network, keys and what it signs, spending limits,
 recipients, approval and tools. Touchmark holds the code to every claim; a declaration never closes a risk on its
-own. **[Build one in the browser](https://usetouchmark.app/guide/tmark#builder)** from a template and
+own. **[Build one in the browser](https://usetouchmark.app/guide/tmark#builder)** (temporarily offline, back soon) from a template and
 check it live, or start from your code:
 
 ```bash

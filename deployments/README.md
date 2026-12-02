@@ -13,7 +13,7 @@ book account `GCRGIG…`), kept as a record. The other manifests are earlier dep
 that appears only in them is not what the demo uses today.
 
 Both sets that are in use are listed, with what each is for, in the site's
-[`stellar.toml`](https://usetouchmark.app/.well-known/stellar.toml) (SEP-1): the demo's contracts and the assay book
+[`stellar.toml`](https://usetouchmark.app/.well-known/stellar.toml) (SEP-1; temporarily offline, back soon): the demo's contracts and the assay book
 account, and the paid-order contracts from [`testnet-audit-delivery-2026-10-15.json`](testnet-audit-delivery-2026-10-15.json).
 
 | Manifest | What it proves |
