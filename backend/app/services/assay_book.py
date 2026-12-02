@@ -32,6 +32,7 @@ links to the transaction that proves it.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -347,6 +348,41 @@ async def _stored_record(store, sha: str) -> dict | None:
     return json.loads(data) if data else None
 
 
+_STAMPS: dict = {}
+
+
+async def memo_stamps(account: str, *, client: httpx.AsyncClient | None = None) -> dict[str, str]:
+    """The memo stamp of each entry, read back from Horizon: entry hash -> the earliest successful
+    transaction of the book account whose MEMO_HASH is that hash (a later one is the receipt).
+    So a deployment that holds nothing yet links every on-chain entry to its stamp again."""
+    hit = _STAMPS.get(account)
+    if hit and time.time() - hit[0] < _CACHE_SECONDS:
+        return hit[1]
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=30)
+    found: dict[str, str] = {}
+    try:
+        url, params = f"{HORIZON}/accounts/{account}/transactions", {"order": "asc", "limit": 200}
+        for _ in range(10):
+            r = await client.get(url, params=params)
+            if r.status_code != 200:
+                break
+            records = r.json().get("_embedded", {}).get("records", [])
+            for tx in records:
+                if tx.get("successful") and tx.get("memo_type") == "hash" and tx.get("source_account") == account:
+                    found.setdefault(base64.b64decode(tx["memo"]).hex(), tx["hash"])
+            if len(records) < 200:
+                break
+            params = {**params, "cursor": records[-1]["paging_token"]}
+    except (httpx.HTTPError, ValueError, KeyError):
+        pass
+    finally:
+        if own:
+            await client.aclose()
+    _STAMPS[account] = (time.time(), found)
+    return found
+
+
 async def _chain_record(sha: str) -> dict | None:
     contract = onchain_book.contract_id()
     op = operator()
@@ -362,7 +398,8 @@ async def _chain_record(sha: str) -> dict | None:
         entry = json.loads(found["entry_bytes"])
     except ValueError:
         return None
-    return {"entry": entry, "entry_sha256": sha, "stamp_tx": "", "account": op.public_key,
+    stamp_tx = (await memo_stamps(op.public_key)).get(sha, "")
+    return {"entry": entry, "entry_sha256": sha, "stamp_tx": stamp_tx, "account": op.public_key,
             "book_contract": contract, "book_tx": "", "book_seq": found["seq"], "book_ledger": found["ledger"]}
 
 
@@ -556,9 +593,10 @@ async def book(settings, *, store=None, op: Operator | None = None, latest: int 
         except Exception:  # noqa: BLE001 - the book still shows what this deployment holds
             chain = {}
         known = {e["entry_sha256"] for e in entries}
+        stamps = await memo_stamps(op.public_key) if set(chain) - known else {}
         for sha, c in chain.items():
             if sha not in known:
-                parsed = _from_chain(sha, c)
+                parsed = _from_chain(sha, c, stamps.get(sha, ""))
                 if parsed:
                     entries.append(parsed)
     paid = {p["entry_sha256"]: p for p in (parse_paid_path(x) for x in await store.listing(PAID)) if p}
@@ -604,7 +642,7 @@ async def book(settings, *, store=None, op: Operator | None = None, latest: int 
     return out
 
 
-def _from_chain(sha: str, c: dict) -> dict | None:
+def _from_chain(sha: str, c: dict, stamp_tx: str = "") -> dict | None:
     """A book row for an entry read from the contract (its stamp transaction is not known here)."""
     try:
         entry = json.loads(c["entry_bytes"])
@@ -613,6 +651,7 @@ def _from_chain(sha: str, c: dict) -> dict | None:
                 "decision": entry.get("decision") if entry.get("decision") in DECISIONS else "other",
                 "score": None if entry.get("score") is None else float(entry["score"]),
                 "critical": int(f.get("critical", 0)), "high": int(f.get("high", 0)), "medium": int(f.get("medium", 0)),
-                "model_review": bool(entry.get("model_review")), "agent": _agent_key(entry), "stamp_tx": "none"}
+                "model_review": bool(entry.get("model_review")), "agent": _agent_key(entry),
+                "stamp_tx": stamp_tx or "none"}
     except (ValueError, TypeError, AttributeError):
         return None

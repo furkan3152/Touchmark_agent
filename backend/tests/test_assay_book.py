@@ -462,6 +462,12 @@ def test_after_a_restart_the_book_is_read_back_from_the_ledger(monkeypatch):
     first = stamped(horizon, ab.MemoryBook())["entry_sha256"]
     second = stamped(horizon, ab.MemoryBook(), decision="pass", score=91.0)["entry_sha256"]
     ab._CACHE.clear()
+    stamps = {env.transaction.memo.memo_hash.hex(): env.hash_hex() for env in horizon.submitted}
+
+    async def memo_stamps(account, client=None):
+        assert account == OPERATOR.public_key
+        return stamps
+    monkeypatch.setattr(ab, "memo_stamps", memo_stamps)
     empty = ab.MemoryBook()  # a new deployment, or the same one after a restart: nothing stored
     book = run(ab.book(SETTINGS, store=empty, op=ab.Operator(OPERATOR.secret)))
     assert book["book_contract"] == chain.CONTRACT
@@ -471,8 +477,35 @@ def test_after_a_restart_the_book_is_read_back_from_the_ledger(monkeypatch):
     assert set(rows) == {first, second}
     assert rows[first]["onchain"] and rows[first]["book_seq"] == 0 and rows[second]["book_seq"] == 1
     assert rows[first]["repository"] == "https://github.com/o/agent"
+    # Each row is linked to its memo stamp again, read back from Horizon.
+    assert rows[first]["stamp_tx"] == stamps[first] and rows[second]["stamp_tx"] == stamps[second]
     record = run(ab.load_entry(empty, first))
     assert record["book_contract"] == chain.CONTRACT and ab.entry_hash(record["entry"]) == first
+    assert record["stamp_tx"] == stamps[first]
+
+
+def test_memo_stamps_are_read_from_horizon_earliest_first():
+    me, other = OPERATOR.public_key, PAYER.public_key
+    sha = "ab" * 32
+    memo = base64.b64encode(bytes.fromhex(sha)).decode()
+    records = [
+        {"hash": "1" * 64, "successful": False, "memo_type": "hash", "memo": memo, "source_account": me, "paging_token": "1"},
+        {"hash": "2" * 64, "successful": True, "memo_type": "hash", "memo": memo, "source_account": other, "paging_token": "2"},
+        {"hash": "3" * 64, "successful": True, "memo_type": "hash", "memo": memo, "source_account": me, "paging_token": "3"},
+        {"hash": "4" * 64, "successful": True, "memo_type": "hash", "memo": memo, "source_account": me, "paging_token": "4"},
+        {"hash": "5" * 64, "successful": True, "memo_type": "text", "memo": "tm:x", "source_account": me, "paging_token": "5"},
+    ]
+
+    def handler(request):
+        assert request.url.path == f"/accounts/{me}/transactions" and request.url.params["order"] == "asc"
+        return httpx.Response(200, json={"_embedded": {"records": records}})
+
+    ab._STAMPS.clear()
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await ab.memo_stamps(me, client=client)
+    assert run(go()) == {sha: "3" * 64}  # the stamp, not the later receipt, nor a failed or foreign one
+    ab._STAMPS.clear()
 
 
 def test_bytes_on_chain_that_do_not_hash_to_their_key_are_not_trusted(monkeypatch):
