@@ -1,6 +1,6 @@
 name: Ledger proof
-# Re-checks the public record from outside the project's servers: every assay-book entry
-# against its stamp on Stellar testnet, the book's totals counted from the ledger, and the
+# Re-checks the public record from outside the project's servers: the whole assay book read
+# from its contract, every entry against its stamp on Stellar testnet, the book's totals counted from the ledger, and the
 # deployed contracts' code hashes against the manifests.
 on:
   schedule:
@@ -13,6 +13,8 @@ permissions:
 jobs:
   ledger:
     runs-on: ubuntu-latest
+    env:
+      SITE: https://touchmark.onrender.com
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -20,7 +22,17 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
+      - name: Wake the site (the free host sleeps when idle)
+        run: |
+          for i in $(seq 1 12); do
+            curl -fsS -m 30 "$SITE/api/v1/health" >/dev/null && exit 0
+            sleep 10
+          done
+          exit 1
+      - run: pip install stellar-sdk==16.0.0
+      - name: The whole book read from the AssayBook contract, and the site shows the same book
+        run: python scripts/read_book.py --site "$SITE"
       - name: Every entry matches its stamp, and the site's totals match the ledger
-        run: python scripts/verify_assay.py --ledger --latest 25
+        run: python scripts/verify_assay.py --ledger --latest 25 --site "$SITE"
       - name: The deployed contracts match the manifests
-        run: pip install stellar-sdk==16.0.0 && python scripts/verify_contracts.py --ledger
+        run: python scripts/verify_contracts.py --ledger
