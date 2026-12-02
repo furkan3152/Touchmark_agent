@@ -23,7 +23,7 @@ impl Fixture {
         env.mock_all_auths();
         env.ledger().with_mut(|li| li.timestamp = 1000);
         let admin = Address::generate(&env);
-        let registry = env.register(AgentRegistry, (&admin,));
+        let registry = env.register(AgentRegistry, (&admin, &0u64));
         let owner = Address::generate(&env);
         let issuer = Address::generate(&env);
         let agent = hash(&env, 1);

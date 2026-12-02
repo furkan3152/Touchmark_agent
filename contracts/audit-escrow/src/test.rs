@@ -40,7 +40,7 @@ impl Fixture {
             .register_stellar_asset_contract_v2(admin.clone())
             .address();
         token::StellarAssetClient::new(&env, &asset).mint(&requester, &1_000_000);
-        let registry = env.register(AgentRegistry, (&admin,));
+        let registry = env.register(AgentRegistry, (&admin, &0u64));
         let rc = RealRegistryClient::new(&env, &registry);
         let agent = b32(&env, 1);
         let request = b32(&env, 2);

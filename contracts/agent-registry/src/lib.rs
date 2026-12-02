@@ -6,7 +6,7 @@ use soroban_sdk::{
 };
 
 contractmeta!(key = "name", val = "AgentVeritas Registry");
-contractmeta!(key = "version", val = "0.2.0");
+contractmeta!(key = "version", val = "0.3.0");
 contractmeta!(
     key = "sep",
     val = "SEP-46 metadata; SEP-48 generated interface"
@@ -19,6 +19,8 @@ contractmeta!(
 const TTL_MIN: u32 = 17_280;
 const TTL_EXTEND: u32 = 518_400;
 const MAX_URI_BYTES: u32 = 512;
+/// The longest activation delay a deployment can choose (30 days).
+pub const MAX_VALIDATOR_DELAY: u64 = 30 * 24 * 3600;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -57,6 +59,8 @@ pub struct ValidRec {
 #[derive(Clone)]
 enum DataKey {
     Admin,
+    PendingAdmin,
+    ValidatorDelay,
     Agent(BytesN<32>),
     Valid(BytesN<32>),
     IsVal(Address),
@@ -85,6 +89,8 @@ pub enum Error {
     Overflow = 13,
     BadUri = 14,
     BadHash = 15,
+    NoPending = 16,
+    BadDelay = 17,
 }
 
 #[contractevent(topics = ["agent_ver", "registered"])]
@@ -130,29 +136,154 @@ pub struct Reviewed {
     pub score: u32,
 }
 
+#[contractevent(topics = ["agent_ver", "val_sched"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatorScheduled {
+    #[topic]
+    pub validator: Address,
+    pub active_from: u64,
+}
+
+#[contractevent(topics = ["agent_ver", "val_removed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatorRemoved {
+    #[topic]
+    pub validator: Address,
+}
+
+#[contractevent(topics = ["agent_ver", "adm_proposed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposed {
+    pub current: Address,
+    pub proposed: Address,
+}
+
+#[contractevent(topics = ["agent_ver", "adm_changed"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminChanged {
+    pub previous: Address,
+    pub admin: Address,
+}
+
 #[contract]
 pub struct AgentRegistry;
 
 #[contractimpl]
 impl AgentRegistry {
-    pub fn __constructor(env: Env, admin: Address) {
-        Self::init(env, admin);
+    /// `validator_delay` is how long, in seconds of ledger time, a newly approved validator
+    /// waits before it can be assigned work or issue anything. It is fixed for the life of
+    /// the deployment and readable by anyone (`validator_delay`).
+    pub fn __constructor(env: Env, admin: Address, validator_delay: u64) {
+        Self::init(env, admin, validator_delay);
     }
 
-    pub fn init(env: Env, admin: Address) {
+    pub fn init(env: Env, admin: Address, validator_delay: u64) {
         if env.storage().instance().has(&DataKey::Admin) {
             panic_with_error!(&env, Error::AlreadyInit);
         }
+        if validator_delay > MAX_VALIDATOR_DELAY {
+            panic_with_error!(&env, Error::BadDelay);
+        }
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::ValidatorDelay, &validator_delay);
         env.storage().instance().extend_ttl(TTL_MIN, TTL_EXTEND);
     }
 
+    /// Approving a validator takes effect after the deployment's delay, so a stolen or misused
+    /// admin key cannot add a validator and issue credentials in the same moment: the
+    /// `val_sched` event is public for the whole delay. Removing a validator is immediate
+    /// and makes everything it issued non-current at once (fail closed).
     pub fn set_valid(env: Env, admin: Address, validator: Address, enabled: bool) {
         Self::require_admin(&env, &admin);
+        let key = DataKey::IsVal(validator.clone());
+        if enabled {
+            if env.storage().persistent().has(&key) {
+                // Already approved or scheduled: keep the original activation time.
+                Self::bump(&env, &key);
+                return;
+            }
+            let active_from = env
+                .ledger()
+                .timestamp()
+                .checked_add(Self::validator_delay(env.clone()))
+                .unwrap_or_else(|| panic_with_error!(&env, Error::Overflow));
+            env.storage().persistent().set(&key, &active_from);
+            Self::bump(&env, &key);
+            ValidatorScheduled {
+                validator,
+                active_from,
+            }
+            .publish(&env);
+        } else {
+            env.storage().persistent().remove(&key);
+            ValidatorRemoved { validator }.publish(&env);
+        }
+    }
+
+    pub fn validator_delay(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ValidatorDelay)
+            .unwrap_or(0)
+    }
+
+    /// When an approved or scheduled validator becomes (or became) active; None if it is not
+    /// approved.
+    pub fn validator_from(env: Env, validator: Address) -> Option<u64> {
         let key = DataKey::IsVal(validator);
-        env.storage().persistent().set(&key, &enabled);
-        Self::bump(&env, &key);
+        let value: Option<u64> = env.storage().persistent().get(&key);
+        if value.is_some() {
+            Self::bump(&env, &key);
+        }
+        value
+    }
+
+    pub fn admin(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::NotInit))
+    }
+
+    pub fn pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Step one of an admin change. The admin can be any Stellar account, including one with
+    /// several signers and thresholds: `require_auth` enforces the account's own multisig.
+    pub fn propose_admin(env: Env, admin: Address, proposed: Address) {
+        Self::require_admin(&env, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &proposed);
+        AdminProposed {
+            current: admin,
+            proposed,
+        }
+        .publish(&env);
+    }
+
+    /// Step two: the proposed admin accepts with its own signature, so the registry can never
+    /// be handed to an address nobody controls.
+    pub fn accept_admin(env: Env) {
+        let proposed: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::NoPending));
+        proposed.require_auth();
+        let previous = Self::admin(env.clone());
+        env.storage().instance().set(&DataKey::Admin, &proposed);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        env.storage().instance().extend_ttl(TTL_MIN, TTL_EXTEND);
+        AdminChanged {
+            previous,
+            admin: proposed,
+        }
+        .publish(&env);
     }
 
     pub fn set_reviewer(env: Env, admin: Address, reviewer: Address, enabled: bool) {
@@ -415,13 +546,12 @@ impl AgentRegistry {
         value
     }
 
+    /// Approved, and past its activation delay.
     pub fn is_valid(env: Env, validator: Address) -> bool {
-        let key = DataKey::IsVal(validator);
-        let value = env.storage().persistent().get(&key).unwrap_or(false);
-        if env.storage().persistent().has(&key) {
-            Self::bump(&env, &key);
+        match Self::validator_from(env.clone(), validator) {
+            Some(active_from) => env.ledger().timestamp() >= active_from,
+            None => false,
         }
-        value
     }
 
     pub fn is_reviewer(env: Env, reviewer: Address) -> bool {
