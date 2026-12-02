@@ -34,6 +34,17 @@
   refusals are recorded in `deployments/demo-testnet-v2.json`.
 - `GET /api/v1/demo/operator` reads the current roles from the ledger.
 
+### Durability on any host
+
+- `OBJECT_STORE_URL` keeps reports, book records, audit jobs and the model-review allowance in a SQL table
+  (Postgres on Render) with the same create-only interface as the Vercel Blob store. Tested by restarting the
+  live service: a paid report still opened afterwards.
+- Report payments are read back from the ledger: a host that started after a payment, or lost it, records it
+  with its existing receipt and never sends a second receipt, so the site's totals always match the ledger.
+- A paid entry whose report bytes the host does not hold says so (HTTP 410) instead of asking for a second payment.
+- Known: one paid test entry (`a94a9ceb…`) lost its report in the first Render deployment, before the durable
+  store existed. The ledger proof reports it as a failure; it is not hidden.
+
 ### Deployment
 
 - New testnet deployment `deployments/demo-testnet-v2.json`: registry `CB4COL…`, credential `CDZWKA…`, AssayBook
