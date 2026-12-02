@@ -207,6 +207,17 @@ def missing_page() -> str:
                  '<a href="/book">See every entry</a>.</p></section>')
 
 
+def lost_page(record: dict, paid: dict) -> str:
+    """A paid entry whose report bytes this deployment does not hold."""
+    sha = record["entry_sha256"]
+    return _page("Report not held · Touchmark",
+                 '<section class="sheet"><h2>Paid, but the report is not held here</h2>'
+                 f'<p>The payment for entry <code>{html.escape(sha[:12])}</code> is on the ledger, and the entry and its '
+                 f'report hash <code>{html.escape(record["entry"].get("report_sha256", "")[:12])}…</code> are in the book. '
+                 'The report bytes were kept by a host that no longer has them, so they cannot be released. '
+                 'Run the audit again to get a new report.</p></section>')
+
+
 def unavailable_page() -> str:
     return _page("Try again · Touchmark",
                  '<section class="sheet"><h2>The book did not answer</h2><p>The assay book could not be read just now. '

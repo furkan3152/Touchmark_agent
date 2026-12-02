@@ -1976,6 +1976,8 @@ if FRONTEND_DIR.exists():
             return HTMLResponse(assay_render.unavailable_page(), status_code=503)
         if paid and data is not None:
             return HTMLResponse(assay_render.report_page(record, data, paid))
+        if paid:
+            return HTMLResponse(assay_render.lost_page(record, paid), status_code=410)
         return HTMLResponse(assay_render.locked_page(record, price_xlm(settings)))
 
     @app.get("/operator")

@@ -464,10 +464,14 @@ def test_after_a_restart_the_book_is_read_back_from_the_ledger(monkeypatch):
     ab._CACHE.clear()
     stamps = {env.transaction.memo.memo_hash.hex(): env.hash_hex() for env in horizon.submitted}
 
-    async def memo_stamps(account, client=None):
+    async def memo_hash_txs(account, client=None):
         assert account == OPERATOR.public_key
-        return stamps
-    monkeypatch.setattr(ab, "memo_stamps", memo_stamps)
+        return {sha: [tx] for sha, tx in stamps.items()}
+
+    async def ledger_payments(account, price, client=None):
+        return {}
+    monkeypatch.setattr(ab, "memo_hash_txs", memo_hash_txs)
+    monkeypatch.setattr(ab, "ledger_payments", ledger_payments)
     empty = ab.MemoryBook()  # a new deployment, or the same one after a restart: nothing stored
     book = run(ab.book(SETTINGS, store=empty, op=ab.Operator(OPERATOR.secret)))
     assert book["book_contract"] == chain.CONTRACT
@@ -532,3 +536,41 @@ def test_the_auditor_commit_is_read_from_the_host(monkeypatch):
     assert ab.auditor_commit() == ""
     monkeypatch.setenv("RENDER_GIT_COMMIT", "d" * 40)
     assert ab.auditor_commit() == "d" * 40
+
+
+def test_a_payment_the_ledger_shows_is_recorded_without_a_second_receipt(monkeypatch):
+    chain = FakeBookContract().install(monkeypatch)
+    monkeypatch.setattr(ab, "operator", lambda: ab.Operator(OPERATOR.secret))
+    horizon = Horizon()
+    sha = stamped(horizon, ab.MemoryBook())["entry_sha256"]
+    submitted = len(horizon.submitted)
+
+    async def memo_hash_txs(account, client=None):
+        return {sha: ["s" * 64, "r" * 64]}  # the stamp, then the receipt sent to the payer
+
+    async def ledger_payments(account, price, client=None):
+        assert account == OPERATOR.public_key and price == Decimal("2")
+        return {ab.memo_code(sha): {"payment_tx": "p" * 64, "payer": PAYER.public_key, "amount": "2.0000000"}}
+    monkeypatch.setattr(ab, "memo_hash_txs", memo_hash_txs)
+    monkeypatch.setattr(ab, "ledger_payments", ledger_payments)
+    ab._CACHE.clear()
+    store = ab.MemoryBook()  # a host that never saw the payment
+    book = run(ab.book(SETTINGS, store=store, op=ab.Operator(OPERATOR.secret)))
+    assert book["stats"]["paid_reports"] == 1 and book["stats"]["xlm_received"] == "2"
+    row = book["latest"][0]
+    assert row["paid"] and row["payment_url"].endswith("p" * 64) and row["receipt_url"].endswith("r" * 64)
+    assert len(horizon.submitted) == submitted  # nothing was sent
+    assert chain.order == [sha]
+
+
+def test_a_paid_entry_whose_report_is_not_held_says_so(monkeypatch):
+    store = ab.MemoryBook()
+    horizon = Horizon()
+    sha = stamped(horizon, store)["entry_sha256"]
+    record = run(ab.load_entry(store, sha))
+    store.objects = {k: v for k, v in store.objects.items() if not k.startswith(ab.REPORTS)}
+    run(store.put_new(ab._paid_path(sha, "p" * 64, PAYER.public_key, "2", ""), b""))
+    monkeypatch.setattr(api.settings, "enable_assay_book", True)
+    monkeypatch.setattr(ab, "store_from_settings", lambda _settings: store)
+    page = TestClient(api.app, client=("192.0.2.96", 50000)).get(f"/report/{sha}")
+    assert page.status_code == 410 and "not held here" in page.text and record["entry"]["report_sha256"][:12] in page.text

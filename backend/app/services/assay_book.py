@@ -355,12 +355,18 @@ async def memo_stamps(account: str, *, client: httpx.AsyncClient | None = None) 
     """The memo stamp of each entry, read back from Horizon: entry hash -> the earliest successful
     transaction of the book account whose MEMO_HASH is that hash (a later one is the receipt).
     So a deployment that holds nothing yet links every on-chain entry to its stamp again."""
+    return {sha: txs[0] for sha, txs in (await memo_hash_txs(account, client=client)).items()}
+
+
+async def memo_hash_txs(account: str, *, client: httpx.AsyncClient | None = None) -> dict[str, list[str]]:
+    """Every successful transaction of the book account with a MEMO_HASH, oldest first, by memo:
+    the first is the entry's stamp, a later one the receipt sent to its payer."""
     hit = _STAMPS.get(account)
     if hit and time.time() - hit[0] < _CACHE_SECONDS:
         return hit[1]
     own = client is None
     client = client or httpx.AsyncClient(timeout=30)
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     try:
         url, params = f"{HORIZON}/accounts/{account}/transactions", {"order": "asc", "limit": 200}
         for _ in range(10):
@@ -370,7 +376,7 @@ async def memo_stamps(account: str, *, client: httpx.AsyncClient | None = None) 
             records = r.json().get("_embedded", {}).get("records", [])
             for tx in records:
                 if tx.get("successful") and tx.get("memo_type") == "hash" and tx.get("source_account") == account:
-                    found.setdefault(base64.b64decode(tx["memo"]).hex(), tx["hash"])
+                    found.setdefault(base64.b64decode(tx["memo"]).hex(), []).append(tx["hash"])
             if len(records) < 200:
                 break
             params = {**params, "cursor": records[-1]["paging_token"]}
@@ -381,6 +387,58 @@ async def memo_stamps(account: str, *, client: httpx.AsyncClient | None = None) 
             await client.aclose()
     _STAMPS[account] = (time.time(), found)
     return found
+
+
+async def ledger_payments(account: str, price: Decimal, *, client: httpx.AsyncClient | None = None) -> dict[str, dict]:
+    """Every report payment the book account received, read from Horizon: payment memo -> the first
+    successful native payment of at least ``price`` with that ``tm:`` memo."""
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=30)
+    found: dict[str, dict] = {}
+    try:
+        url, params = f"{HORIZON}/accounts/{account}/payments", {"order": "asc", "limit": 200, "join": "transactions"}
+        for _ in range(10):
+            r = await client.get(url, params=params)
+            if r.status_code != 200:
+                break
+            records = r.json().get("_embedded", {}).get("records", [])
+            for op in records:
+                tx = op.get("transaction") or {}
+                memo = tx.get("memo") or ""
+                if tx.get("memo_type") == "text" and memo.startswith("tm:") and tx.get("successful") \
+                        and _payment_ok(op, account, price):
+                    found.setdefault(memo, {"payment_tx": op["transaction_hash"], "payer": op["from"],
+                                            "amount": op["amount"]})
+            if len(records) < 200:
+                break
+            params = {**params, "cursor": records[-1]["paging_token"]}
+    except (httpx.HTTPError, ValueError, KeyError):
+        pass
+    finally:
+        if own:
+            await client.aclose()
+    return found
+
+
+async def _reconcile_paid(store, shas: list[str], paid: dict, op: "Operator", settings) -> bool:
+    """Record payments the ledger shows but this deployment does not (it started after them, or
+    lost them): the ledger is the book's record, the store only a cache of it. Never sends a
+    receipt; an existing receipt stamp is linked."""
+    missing = [s for s in shas if s not in paid]
+    if not missing:
+        return False
+    payments = await ledger_payments(op.public_key, Decimal(price_xlm(settings)))
+    memos = await memo_hash_txs(op.public_key) if payments else {}
+    changed = False
+    for sha in missing:
+        found = payments.get(memo_code(sha))
+        if not found:
+            continue
+        receipts = memos.get(sha, [])[1:]
+        await store.put_new(_paid_path(sha, found["payment_tx"], found["payer"], found["amount"],
+                                       receipts[0] if receipts else ""), b"")
+        changed = True
+    return changed
 
 
 async def _chain_record(sha: str) -> dict | None:
@@ -489,10 +547,15 @@ async def claim(sha: str, settings, *, tx_hash: str = "", store=None, op: Operat
             # That request stopped before recording the payment: record it, without a second receipt.
             receipt = ""
         else:
-            try:
-                receipt = await submit_from_operator(op, sha, pay_to=found["payer"], client=client)
-            except BookError:
-                receipt = ""  # the payment stands; the receipt stamp can be missing, never the report
+            earlier = (await memo_hash_txs(op.public_key, client=client)).get(sha, [])[1:] \
+                if onchain_book.contract_id() else []
+            if earlier:
+                receipt = earlier[0]  # a receipt for this entry is already on the ledger: never a second one
+            else:
+                try:
+                    receipt = await submit_from_operator(op, sha, pay_to=found["payer"], client=client)
+                except BookError:
+                    receipt = ""  # the payment stands; the receipt stamp can be missing, never the report
         if not await paid_record(store, sha):
             await store.put_new(_paid_path(sha, found["payment_tx"], found["payer"], found["amount"], receipt), b"")
         _CACHE.clear()
@@ -600,6 +663,12 @@ async def book(settings, *, store=None, op: Operator | None = None, latest: int 
                 if parsed:
                     entries.append(parsed)
     paid = {p["entry_sha256"]: p for p in (parse_paid_path(x) for x in await store.listing(PAID)) if p}
+    if contract:
+        try:
+            if await _reconcile_paid(store, [e["entry_sha256"] for e in entries], paid, op, settings):
+                paid = {p["entry_sha256"]: p for p in (parse_paid_path(x) for x in await store.listing(PAID)) if p}
+        except Exception:  # noqa: BLE001 - the book still shows what this deployment holds
+            pass
     entries.sort(key=lambda e: e["audited_at"], reverse=True)
     scores = [e["score"] for e in entries if e["score"] is not None]
     decisions = {d: sum(1 for e in entries if e["decision"] == d) for d in DECISIONS}
