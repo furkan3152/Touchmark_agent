@@ -26,7 +26,7 @@
     <div>
       <p class="kicker"><span>Assay book</span><span>Stellar testnet</span></p>
       <h1>Every audit,<br><em>on the ledger.</em></h1>
-      <p class="lede">Each audit Touchmark runs is entered here and stamped on Stellar testnet: the SHA-256 of the entry is the memo of a transaction from the book account. Count them, open any of them, and check them yourself.</p>
+      <p class="lede">Each audit Touchmark runs is written to Stellar testnet: the entry itself is kept by the AssayBook contract under its SHA-256, and that hash is the memo of a transaction from the book account. Count them, open any of them, and check them yourself, even without this site.</p>
     </div>
     <div class="punch-wrap"><span data-tm-mascot="scanning" data-tm-size="190" data-tm-decorative></span></div>
   </section>
@@ -49,7 +49,7 @@
     <div class="split" id="split" role="img" aria-label="Decisions"></div>
     <p class="legend" id="legend"></p>
 
-    <p class="verify-bar" id="book-contract" hidden><b id="c-onchain">–</b> entries are stored on Stellar in the AssayBook contract <a id="book-contract-link" rel="noopener" target="_blank">…</a>: their bytes, in the order they were stamped, readable from the ledger without this site.</p>
+    <p class="book-chain" id="book-contract" hidden><b id="c-onchain">–</b> entries are stored on Stellar in the AssayBook contract <a id="book-contract-link" rel="noopener" target="_blank">…</a>: their bytes, in the order they were stamped, readable from the ledger without this site.</p>
     <p class="verify-bar"><button type="button" class="button ghost" id="verify-all" hidden>Verify these rows in my browser</button> <span id="verify-result" class="quiet" role="status"></span></p>
 
     <table class="book-table">
@@ -67,6 +67,7 @@
       <pre>python3 -c "import sys,json,hashlib;e=json.load(sys.stdin)['entry'];print(hashlib.sha256(json.dumps(e,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest())"</pre>
       <ol class="steps" start="3">
         <li>Open the entry's stamp transaction: its memo is that hash, sent from the book account at the time of the audit.</li>
+        <li>Or skip this site entirely: <code>pip install stellar-sdk &amp;&amp; python scripts/read_book.py</code> reads every entry from the AssayBook contract, in order, and checks each one.</li>
         <li>For a paid report, the report JSON hashes to the entry's <code>report_sha256</code>, the payer's payment carries the memo <code>tm:</code> + the first 20 hex of the entry, and the receipt stamp sent back to the payer carries the entry hash.</li>
       </ol>
     </section>

@@ -295,9 +295,10 @@ stateDiagram-v2
 
 | Contract | Enforces |
 |---|---|
-| **AgentRegistry** | Owner-authorized, versioned agents. An admin allowlist of validators. The validator is pinned when a request is created and responds once, with a score, report URI and non-zero report hash, and only while the agent version, metadata hash and endpoint hash are unchanged. Reviewers score once each. |
+| **AgentRegistry** | Owner-authorized, versioned agents. An admin allowlist of validators: a newly approved validator becomes active only after the deployment's validator delay (fixed in the constructor, at most 30 days; one hour on the demo), announced by a public `val_sched` event; removal is immediate. The admin changes in two steps (`propose_admin`, then `accept_admin` signed by the new admin) and can be any Stellar account, including a multisig one. The validator is pinned when a request is created and responds once, with a score, report URI and non-zero report hash, and only while the agent version, metadata hash and endpoint hash are unchanged. Reviewers score once each. |
 | **AuditCredential** | Issues one non-transferable credential per completed validation. It refuses scores below 65, a validator no longer approved, and an agent changed since the request. Expiry is at most 90 days. The owner or issuer can revoke, and the first reason is permanent. `is_current` re-checks expiry, revocation, the validator's approval and the agent's current version on every read. |
 | **AuditEscrow** | Settles in a Stellar Asset Contract (SEP-41) and is bound to a registry request. It pays out only for the assigned validator's matching report and score. Fees are capped and snapshotted at creation. Deadlines, refunds and a review window apply, and a dispute locks funds until the admin resolves it. |
+| **AssayBook** | An append-only book of every audit. The operator writes an entry's canonical bytes (at most 4 KiB, a JSON object); the contract computes their SHA-256 itself, refuses a duplicate, numbers entries in stamp order and keeps the ledger sequence and close time of each stamp. `entry`, `hash_at`, `page` and `count` read it back; nothing changes or removes an entry. The operator changes in two steps, like the registry admin. |
 | **AgentAccount** | A custom account (`__check_auth`) for an agent's session keys. It enforces allowed recipients and assets, a per-call maximum and a cumulative budget across calls and contexts, nonces, expiry, rotation, revocation, shutdown and owner-only recovery. |
 
 All persistent entries extend their TTL on write and read; an archived entry makes the
@@ -307,7 +308,9 @@ read fail rather than return stale state.
 
 | Concern | Current behaviour | Tests | Open |
 |---|---|---|---|
-| Validator onboarding | One registry admin key calls `set_valid` | `assigned_validator_cannot_be_replaced`, `constructor_prevents_initialization_takeover` | Admin is a single key with no rotation function. Plan: make the admin a Stellar multisig account (native thresholds), add an admin transfer function, and use a timelock for validator changes. |
+| Validator onboarding | The registry admin calls `set_valid`; an approval takes effect after the validator delay and is a public event during it; removal is immediate | `a_new_validator_waits_out_the_delay_before_it_can_be_assigned`, `approving_again_does_not_reset_or_shorten_the_schedule`, `removing_a_validator_is_immediate_and_reapproval_waits_again`, `the_delay_is_bounded_at_deployment`, `assigned_validator_cannot_be_replaced`, `constructor_prevents_initialization_takeover` | The delay is chosen at deployment (one hour on the testnet demo; days would suit mainnet). |
+| Admin and operator rotation | Two steps: the current admin (book operator) proposes, the proposed address accepts with its own signature | `admin_change_needs_the_new_admin_to_accept`, `only_the_admin_can_propose_and_only_the_proposed_can_accept`, `operator_change_needs_both_signatures`, `a_stranger_cannot_accept_an_operator_change` | Used on testnet to hand every demo role to a key that exists only on the live service (`deployments/demo-testnet-v2.json`, `handover`). A multisig admin works through Stellar's own account thresholds but has not been deployed yet. |
+| Book integrity | The contract hashes the bytes it stores; duplicates, empty or oversized entries and non-objects are refused; only the operator writes | 9 tests in `contracts/assay-book` | Entries are kept for the longest TTL the network allows and extended on read; an entry archived after that must be restored before it reads back. |
 | Validator revocation | `set_valid(false)` makes every credential that validator issued non-current at once | `expiry_and_validator_removal_fail_closed`, `disabled_validator_blocks_submit_and_complete_without_locking_refund` | — |
 | Upgrade authority | None; the code is immutable | — | Bugs need a redeploy and a migration path |
 | Replay | Request ids, credentials and reviews are unique; `respond` runs once; account nonces and session rotation | `reviewer_cannot_double_count`, `wrong_signature_payload_and_rotated_session_fail`, `real_sac_presigned_entries_fail_after_rotation_revocation_and_shutdown` | — |
@@ -333,7 +336,8 @@ This review is the project's own. **No external audit has been done.** See
 
 ## 5. Deployment
 
-The public site is a stateless FastAPI app on Vercel (`app.py`):
+The public site is a FastAPI app. It runs as a container from the repository's Dockerfile on Render
+(`render.yaml`, the current host) or serverless on Vercel (`app.py`):
 - `/` is the demo; `/studio` is the full Studio.
 - `/api/v1/demo/*` audits a reference and issues credentials.
 - `/api/v1/tmark/check` and `/api/v1/tmark/template` validate and draft declarations.

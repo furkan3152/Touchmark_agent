@@ -3,7 +3,7 @@
   "network": "testnet",
   "rpc": "https://soroban-testnet.stellar.org",
   "network_passphrase": "Test SDF Network ; September 2015",
-  "operator": "GBBSR4D5RRFMF252OPT2UFVPIBDFSBHU5IHMGCB4R2VSERELHH56BSGS",
+  "operator": "GACTOWB5KZBCK2SZO2O622HS3J4QCCYYFIEQRHWRQAR235GE4AXLWK67",
   "contracts": {
     "registry": {
       "id": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
@@ -25,8 +25,65 @@
     }
   ],
   "validator_delay_seconds": 3600,
-  "purpose": "Public demo (V2): audit a reference, stamp it in the on-chain assay book, and issue a credential for a passing report. One operator is registry admin, validator and book operator. If the audited commit names an owner, the owner signs the registration and the credential is issued to that account; otherwise the credential names the operator.",
+  "purpose": "Public demo (V2): audit a reference, stamp it in the on-chain assay book, and issue a credential for a passing report. One operator, whose key exists only on the live service, is registry admin, validator and book operator. If the audited commit names an owner, the owner signs the registration and the credential is issued to that account; otherwise the credential names the operator.",
   "previous": "deployments/demo-testnet.json",
   "validator_scheduled": true,
-  "validator_active_from": 1796233686
+  "validator_active_from": 1796233686,
+  "deployer": "GBBSR4D5RRFMF252OPT2UFVPIBDFSBHU5IHMGCB4R2VSERELHH56BSGS",
+  "handover": {
+    "from": "GBBSR4D5RRFMF252OPT2UFVPIBDFSBHU5IHMGCB4R2VSERELHH56BSGS",
+    "to": "GACTOWB5KZBCK2SZO2O622HS3J4QCCYYFIEQRHWRQAR235GE4AXLWK67",
+    "transactions": [
+      {
+        "function": "set_valid",
+        "contract": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
+        "signer": "deployer",
+        "hash": "77af143e566e6850fc887d4b884b429cb98805e70ac810146a8ce55652d3f821"
+      },
+      {
+        "function": "propose_admin",
+        "contract": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
+        "signer": "deployer",
+        "hash": "01614676bd79c574465dccdaed705a5cc552e20b3136a0377e287d82e561d8a9"
+      },
+      {
+        "function": "propose_operator",
+        "contract": "CAESNVEBTNPXLA7XXU5XOCR5GJDRMMFWX56HRANOZC7YVEJ4JHOZRFBM",
+        "signer": "deployer",
+        "hash": "0001fa6fa1cd4f21453217ef3a5901373b9a79bae8d27ca1fb3e1a0034b6d2d7"
+      },
+      {
+        "function": "set_valid",
+        "contract": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
+        "signer": "deployer",
+        "hash": "b01ca54e7155b585742b860a503437868d3b77c890d2f52aa3e910b356abf2ba"
+      }
+    ],
+    "accepted_by_service": [
+      {
+        "function": "accept_admin",
+        "contract": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
+        "signer": "new operator",
+        "hash": "2e81fb1c696406ae0a7eab9c31539b3fc44a5385c2ce9fcfda4965ac9b90f919"
+      },
+      {
+        "function": "accept_operator",
+        "contract": "CAESNVEBTNPXLA7XXU5XOCR5GJDRMMFWX56HRANOZC7YVEJ4JHOZRFBM",
+        "signer": "new operator",
+        "hash": "a192d091660090d01fea64d16fb22609f4c59d60073807fb5519984d1ca414db"
+      }
+    ],
+    "new_validator_active_from": 1796234371,
+    "key_custody": "The new operator key is derived from a value Render generated for the service; it exists only on the service. GET /api/v1/demo/operator reads the roles from the ledger.",
+    "deployer_refused_after_handover": {
+      "date": "2026-12-02",
+      "checked_by": "simulation with the deployer's key; nothing was submitted",
+      "results": {
+        "assay_book.stamp": "needs the new operator's signature",
+        "registry.set_valid": "Error(Contract, #3) Unauthorized",
+        "registry.propose_admin": "Error(Contract, #3) Unauthorized",
+        "assay_book.propose_operator": "needs the new operator's signature"
+      }
+    }
+  }
 }
