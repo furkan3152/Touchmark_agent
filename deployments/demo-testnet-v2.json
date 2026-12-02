@@ -1,0 +1,32 @@
+{
+  "schema": "touchmark.demo-deployment.v2",
+  "network": "testnet",
+  "rpc": "https://soroban-testnet.stellar.org",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "operator": "GBBSR4D5RRFMF252OPT2UFVPIBDFSBHU5IHMGCB4R2VSERELHH56BSGS",
+  "contracts": {
+    "registry": {
+      "id": "CB4COLP7UCRQKW64AIKKCW4L2ZGJZM7HE74NFWVKCJHJKVNOMQJRYH4T",
+      "wasm_sha256": "1da89c77153a6f779d1ea3129b9ea647ba73168dcba3d24b6d132fef53bb4d38"
+    },
+    "credential": {
+      "id": "CDZWKAWIXQWMPU6D3VVYQ3N2KFOUWA2OJKZUSVTHROTFBULJYUNP54YM",
+      "wasm_sha256": "92df7e319f08497598925505acf3ceff25efc22e4c15f83e24367910a46a1436"
+    },
+    "assay_book": {
+      "id": "CAESNVEBTNPXLA7XXU5XOCR5GJDRMMFWX56HRANOZC7YVEJ4JHOZRFBM",
+      "wasm_sha256": "036bd9d90f16e889036c3497d6e1b9747183335d07f4c3e002a00271a2df8edf"
+    }
+  },
+  "transactions": [
+    {
+      "function": "set_valid",
+      "hash": "0c4568aa7222932b729245875a68643b392bc2cdd1f8ad07d49e6076f9bf8c42"
+    }
+  ],
+  "validator_delay_seconds": 3600,
+  "purpose": "Public demo (V2): audit a reference, stamp it in the on-chain assay book, and issue a credential for a passing report. One operator is registry admin, validator and book operator. If the audited commit names an owner, the owner signs the registration and the credential is issued to that account; otherwise the credential names the operator.",
+  "previous": "deployments/demo-testnet.json",
+  "validator_scheduled": true,
+  "validator_active_from": 1796233686
+}

@@ -28,8 +28,8 @@ from .agent_resolver import audit_reference
 from ..swarm.policy import chain_score as _chain_score
 
 ROOT = Path(__file__).resolve().parents[3]
-MANIFEST = ROOT / "deployments/demo-testnet.json"
-LOCAL_KEY = ROOT / "data/demo-operator.json"
+MANIFEST = ROOT / "deployments/demo-testnet-v2.json"
+LOCAL_KEY = ROOT / "data/demo-operator-v2.json"
 TICKET_TTL = 30 * 60
 CREDENTIAL_DAYS = 90
 EXPLORER = NETWORKS[TESTNET].explorer

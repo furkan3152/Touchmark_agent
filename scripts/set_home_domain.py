@@ -33,7 +33,7 @@ def main() -> int:
     ap.add_argument("--submit", action="store_true", help="sign and submit (default: dry run)")
     args = ap.parse_args()
 
-    account = json.loads((ROOT / "deployments/demo-testnet.json").read_text())["operator"]
+    account = json.loads((ROOT / "deployments/demo-testnet-v2.json").read_text())["operator"]
     secret = os.environ.get("DEMO_OPERATOR_SECRET", "").strip()
     if not secret:
         sys.exit("DEMO_OPERATOR_SECRET is not set.")

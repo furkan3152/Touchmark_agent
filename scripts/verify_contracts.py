@@ -29,9 +29,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WASM_DIR = ROOT / "target/wasm32v1-none/release"
 # manifest, then the WASM file each of its contracts is built to
 MANIFESTS = {
-    "deployments/demo-testnet.json": {"registry": "agent_veritas_registry.wasm",
-                                      "credential": "agent_veritas_credential.wasm"},
+    "deployments/demo-testnet-v2.json": {"registry": "agent_veritas_registry.wasm",
+                                         "credential": "agent_veritas_credential.wasm",
+                                         "assay_book": "touchmark_assay_book.wasm"},
     "deployments/agent-account-testnet-2026-10-15.json": {"agent_account": "agent_veritas_account.wasm"},
+}
+# Earlier deployments that stay on the ledger as a record. Their code is no longer what this
+# source builds, so only the ledger and the manifest are compared; the commit that reproduces
+# them is named. The first demo registry and credential reproduce at f931e1c.
+HISTORICAL = {
+    "deployments/demo-testnet.json": "f931e1c",
 }
 
 
@@ -63,12 +70,14 @@ def main() -> int:
     args = ap.parse_args()
 
     rows, failed = [], False
-    for path, files in MANIFESTS.items():
+    for path, files in [*MANIFESTS.items(), *((p, None) for p in HISTORICAL)]:
         manifest = json.loads((ROOT / path).read_text())
         for name, contract in contracts(manifest).items():
             row = {"manifest_file": path, "contract": name, "id": contract["id"],
                    "manifest": contract["wasm_sha256"], "ledger": ledger_hash(manifest["rpc"], contract["id"])}
-            if not args.ledger:
+            if files is None:
+                row["built_from"] = HISTORICAL[path]
+            elif not args.ledger:
                 wasm = WASM_DIR / files[name]
                 row["source"] = hashlib.sha256(wasm.read_bytes()).hexdigest() if wasm.exists() else "not built"
             row["ok"] = len({row[k] for k in ("manifest", "ledger", "source") if k in row}) == 1
@@ -79,7 +88,8 @@ def main() -> int:
         print(json.dumps({"ok": not failed, "contracts": rows}, indent=2))
     else:
         for row in rows:
-            print(f"{'ok  ' if row['ok'] else 'FAIL'} {row['contract']:<14}{row['id']}")
+            note = f"  (earlier deployment, built from {row['built_from']})" if "built_from" in row else ""
+            print(f"{'ok  ' if row['ok'] else 'FAIL'} {row['contract']:<14}{row['id']}{note}")
             for k in ("ledger", "manifest", "source"):
                 if k in row:
                     print(f"       {k:<9}{row[k]}")

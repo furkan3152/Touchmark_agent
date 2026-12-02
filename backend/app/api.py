@@ -674,7 +674,7 @@ async def studio_ai_check(authorization: str = Header(default=''), x_ai_review_k
 @app.get('/.well-known/stellar.toml', response_class=PlainTextResponse)
 async def stellar_info() -> Response:
     # Publish only what exists: no web-auth or anchor URL. Two contract sets are live on testnet:
-    # the public demo's (deployments/demo-testnet.json) and the paid order pilot's.
+    # the public demo's (deployments/demo-testnet-v2.json) and the paid order pilot's.
     from .services.demo_flow import manifest
     from .services.report_delivery import pilot_evidence
     import json
@@ -697,6 +697,9 @@ async def stellar_info() -> Response:
         for name in ('registry', 'credential'):
             if isinstance(contracts.get(name), dict):
                 lines.append(f'DEMO_{name.upper()}_CONTRACT={q(contracts[name].get("id", ""))}')
+        if isinstance(contracts.get('assay_book'), dict):
+            lines.append('# Holds the bytes of every assay-book entry, keyed by their SHA-256.')
+            lines.append(f'ASSAY_BOOK_CONTRACT={q(contracts["assay_book"].get("id", ""))}')
     if pilot.get('available'):
         lines.append('# Used by paid Studio orders: the escrow holds the payment until the report is delivered.')
         for name, value in pilot['evidence'].get('contracts', {}).items():
